@@ -51,7 +51,7 @@ async function Content({ params, searchParams }: PageProps<"/panel/complejos/[id
         {typeof sp.error === "string" && <div className="mb-4"><Notice tone="error">{sp.error}</Notice></div>}
         <DayPicker days={days} selected={date} hrefFor={(d) => `${base}?fecha=${d}#grilla`} />
         {chosenField && turno && (
-          <Card dark className="mb-4">
+          <div id="confirmar" className="scroll-mt-20"><Card dark className="mb-4">
             <p className="titulo text-xl text-dorado">{chosenField.name} · {formatWhen(turno)}</p>
             <div className="mt-3 grid gap-4 md:grid-cols-2">
               <form action={ownerBooking} className="space-y-2">
@@ -73,11 +73,11 @@ async function Content({ params, searchParams }: PageProps<"/panel/complejos/[id
                 <Button kind="secondary" full small>Bloquear turno</Button>
               </form>
             </div>
-          </Card>
+          </Card></div>
         )}
         {active.length ? (
           <SlotGrid grid={grid} selected={fieldId && turno ? { fieldId, startsAt: turno } : undefined}
-            hrefFor={(f, s) => `${base}?fecha=${date}&cancha=${f.id}&turno=${encodeURIComponent(s.starts_at)}#grilla`} />
+            hrefFor={(f, s) => `${base}?fecha=${date}&cancha=${f.id}&turno=${encodeURIComponent(s.starts_at)}#confirmar`} />
         ) : <p className="text-sm text-negro/70">Agregá al menos una cancha para ver la grilla.</p>}
         {blocks.length > 0 && (
           <ul className="mt-4 space-y-2">

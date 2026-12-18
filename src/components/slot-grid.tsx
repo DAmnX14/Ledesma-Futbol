@@ -39,7 +39,7 @@ export function SlotGrid({ grid, hrefFor, selected }: { grid: { field: Field; sl
                   if (href) {
                     return (
                       <td key={field.id}>
-                        <Link href={href} scroll={false} aria-label={`Reservar ${field.name} a las ${hour}, ${money(s.price)}`}
+                        <Link href={href} aria-label={`Reservar ${field.name} a las ${hour}, ${money(s.price)}`}
                           className={`${base} ${isSel ? "bg-dorado text-negro ring-2 ring-negro" : "bg-exito text-blanco hover:brightness-110"}`}>
                           <span>{isSel ? "Elegido" : "Libre"}</span><span className="font-normal opacity-90">{money(s.price)}</span>
                         </Link>

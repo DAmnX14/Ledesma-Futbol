@@ -66,7 +66,7 @@ async function Content({ params, searchParams }: PageProps<"/canchas/[slug]">) {
         <DayPicker days={days} selected={date} hrefFor={(d) => `${base}?fecha=${d}#turnos`} />
 
         {chosen && chosenField && (
-          <Card dark className="mb-5">
+          <div id="confirmar" className="scroll-mt-20"><Card dark className="mb-5">
             <p className="titulo text-xl text-dorado">Confirmar reserva</p>
             <p className="mt-1">{chosenField.name} · {formatWhen(chosen.starts_at)}</p>
             <p className="titulo mt-1 text-3xl">{money(chosen.price)}</p>
@@ -93,11 +93,11 @@ async function Content({ params, searchParams }: PageProps<"/canchas/[slug]">) {
             ) : (
               <ButtonLink href={`/ingresar?next=${encodeURIComponent(`${base}?fecha=${date}&cancha=${chosenField.id}&turno=${chosen.starts_at}`)}`} full className="mt-4">Ingresá para reservar</ButtonLink>
             )}
-          </Card>
+          </Card></div>
         )}
 
         <SlotGrid grid={grid} selected={chosen && fieldId ? { fieldId, startsAt: chosen.starts_at } : undefined}
-          hrefFor={(f, s) => `${base}?fecha=${date}&cancha=${f.id}&turno=${encodeURIComponent(s.starts_at)}#turnos`} />
+          hrefFor={(f, s) => `${base}?fecha=${date}&cancha=${f.id}&turno=${encodeURIComponent(s.starts_at)}#confirmar`} />
       </Section>
 
       <Section dark>
