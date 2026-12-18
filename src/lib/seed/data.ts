@@ -5,7 +5,7 @@
 
 import type {
   Booking, Complex, Field, FieldBlock, Match, MatchCard, MatchGoal, MatchPlayer, PlayerRequest,
-  PlayerRequestApplication, Profile, Team, TeamMember, TeamSearchPost, Tournament, TournamentTeam,
+  PlayerRequestApplication, MatchApplication, Profile, Team, TeamMember, TeamSearchPost, Tournament, TournamentTeam,
 } from "../types";
 
 const uid = (prefix: string, n: number) => `${prefix}0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -272,7 +272,8 @@ matches.push(
   friendly(101, 1, 3, "@D+2 21:00", "confirmado", 4, null),
   friendly(102, 4, 6, "@D+3 20:00", "confirmado", 2, null),
   friendly(103, 2, 5, "@D+5 22:00", "propuesto", 5, null),
-  friendly(104, 6, null, "@D+6 19:00", "abierto", null, "Cancha a definir en Libertador"),
+  { ...friendly(104, 6, null, "@D+6 19:00", "abierto", null, "Cancha a definir en Libertador"), notes: "Buscamos rival de nivel intermedio. La cancha se paga a medias." },
+  { ...friendly(106, 5, null, "@D+4 22:00", "abierto", 1, null), notes: "Tenemos la cancha en El Ingenio. Buscamos rival tranqui, +30, para un partido con tercer tiempo." },
   { ...friendly(105, 3, 2, "@D-4 21:00", "jugado", 6, null), home_score: 3, away_score: 3 },
 );
 
@@ -326,6 +327,13 @@ export const playerRequests: PlayerRequest[] = [
 export const playerRequestApplications: PlayerRequestApplication[] = [
   { request_id: ids.request(1), player_id: ids.profile(21), message: "Atajo todos los jueves, cuenten conmigo.", status: "pendiente" },
   { request_id: ids.request(2), player_id: ids.profile(5), message: null, status: "pendiente" },
+];
+
+// ---------------------------------------------------------------- Busco rival: equipos postulados
+export const matchApplications: MatchApplication[] = [
+  { match_id: ids.match(104), team_id: ids.team(1), created_by: ids.profile(2), message: "¡Vamos! Nosotros llevamos pelota y pecheras.", status: "pendiente", created_at: "@D-1 18:30" },
+  { match_id: ids.match(104), team_id: ids.team(4), created_by: ids.profile(17), message: "Somos +30, si les sirve nos sumamos.", status: "pendiente", created_at: "@D-1 21:10" },
+  { match_id: ids.match(106), team_id: ids.team(2), created_by: ids.profile(7), message: null, status: "pendiente", created_at: "@D+0 09:15" },
 ];
 
 export const teamSearchPosts: TeamSearchPost[] = [

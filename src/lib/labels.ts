@@ -11,7 +11,7 @@ export const SERVICES: Record<string, string> = {
 };
 export const BOOKING_STATUS: Record<BookingStatus, string> = { pendiente: "Pendiente", confirmada: "Confirmada", rechazada: "Rechazada", cancelada: "Cancelada" };
 export const MATCH_STATUS: Record<MatchStatus, string> = {
-  abierto: "Desafío abierto", propuesto: "Esperando respuesta", confirmado: "Confirmado", rechazado: "Rechazado", jugado: "Jugado", cancelado: "Cancelado",
+  abierto: "Busca rival", propuesto: "Esperando respuesta", confirmado: "Confirmado", rechazado: "Rechazado", jugado: "Jugado", cancelado: "Cancelado",
 };
 export const FORMATS: Record<TournamentFormat, string> = { liga: "Liga (todos contra todos)", eliminacion: "Eliminación directa", grupos_playoffs: "Grupos + playoffs" };
 export const TOURNAMENT_STATUS: Record<TournamentStatus, string> = { inscripcion: "Inscripción abierta", en_curso: "En curso", finalizado: "Finalizado" };

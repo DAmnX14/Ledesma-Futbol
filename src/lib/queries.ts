@@ -105,6 +105,16 @@ export async function teamsOfPlayer(playerId: string, statuses: ("activo" | "inv
 }
 
 /** Equipos que el usuario puede administrar (capitán o delegado). */
+// ------------------------------------------------------------------ Busco rival
+/** Partidos que buscan rival (futuros), con la cantidad de equipos postulados. */
+export async function rivalPosts(opts: { limit?: number } = {}) {
+  await connection();
+  const now = new Date().toISOString();
+  const [open, apps] = await Promise.all([list("matches", { status: "abierto" }), list("match_applications", { status: "pendiente" })]);
+  const rows = open.filter((m) => !m.away_team_id && m.starts_at >= now).sort((a, b) => a.starts_at.localeCompare(b.starts_at)).slice(0, opts.limit ?? 60);
+  return (await matchViews(rows)).map((v) => ({ v, applications: apps.filter((a) => a.match_id === v.match.id).length }));
+}
+
 export async function managedTeams(userId: string) {
   return (await teamsOfPlayer(userId)).filter((m) => m.role !== "jugador" || m.team.captain_id === userId).map((m) => m.team);
 }

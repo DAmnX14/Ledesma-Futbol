@@ -7,7 +7,7 @@ import { formatDate, formatDay, formatWhen, localDate } from "@/lib/time";
 import { IconClock, IconPin, IconTrophy, IconUsers, Laurel } from "./icons";
 import { Badge, Stars, TeamCrest } from "./ui";
 
-export function MatchCard({ v, dark = false }: { v: MatchView; dark?: boolean }) {
+export function MatchCard({ v, dark = false, applications }: { v: MatchView; dark?: boolean; applications?: number }) {
   const { match: m, home, away, complex, field, tournament } = v;
   const played = m.status === "jugado";
   const d = formatDay(localDate(m.starts_at));
@@ -37,6 +37,12 @@ export function MatchCard({ v, dark = false }: { v: MatchView; dark?: boolean })
           <span className="inline-flex items-center gap-1"><IconClock size={14} />{formatWhen(m.starts_at)}</span>
           <span className="inline-flex items-center gap-1"><IconPin size={14} />{complex ? `${complex.name}${field ? ` · ${field.name.split("·")[0].trim()}` : ""}` : m.venue_text ?? "A definir"}</span>
         </p>
+        {m.status === "abierto" && m.notes && <p className={`mt-1 line-clamp-2 text-sm ${dark ? "text-blanco/85" : "text-negro/85"}`}>{m.notes}</p>}
+        {applications !== undefined && (
+          <p className={`mt-1.5 text-sm font-semibold ${dark ? "text-dorado" : "text-negro"}`}>
+            {applications === 0 ? "Sé el primero en postularte →" : `${applications} ${applications === 1 ? "equipo postulado" : "equipos postulados"} · Postulate →`}
+          </p>
+        )}
       </div>
     </Link>
   );

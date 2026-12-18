@@ -849,11 +849,134 @@ revoke execute on function send_match_reminders() from anon, authenticated;
 -- select cron.schedule('recordatorios-partidos', '*/15 * * * *', $$ select send_match_reminders() $$);
 
 
+-- ===== 20261218000004_busco_rival.sql =====
+-- Ledesma Fútbol · "Busco rival"
+alter table matches add column notes text; -- detalle público del aviso
+-- Un equipo publica un amistoso sin rival (matches.status = 'abierto', away_team_id null),
+-- los demás equipos se postulan y el que publicó elige con quién jugar.
+
+create table match_applications (
+  match_id   uuid not null references matches (id) on delete cascade,
+  team_id    uuid not null references teams (id) on delete cascade,
+  created_by uuid not null references profiles (id),
+  message    text,
+  status     application_status not null default 'pendiente',
+  created_at timestamptz not null default now(),
+  primary key (match_id, team_id)
+);
+create index on match_applications (team_id);
+
+-- El aviso tiene que estar abierto, sin rival y el equipo no puede postularse a su propio partido
+create function check_match_application() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare m matches;
+begin
+  select * into m from matches where id = new.match_id;
+  if tg_op = 'INSERT' and (m.status <> 'abierto' or m.away_team_id is not null or m.starts_at < now()) then
+    raise exception 'Este partido ya no busca rival' using errcode = '23514';
+  end if;
+  if new.team_id = m.home_team_id then
+    raise exception 'No podés postularte a tu propio partido' using errcode = '23514';
+  end if;
+  return new;
+end $$;
+create trigger match_applications_check before insert or update on match_applications
+  for each row execute function check_match_application();
+
+alter table match_applications enable row level security;
+
+-- Quién se postuló es público (los equipos ya son públicos): así se ve cuántos quieren jugar
+create policy "postulaciones de rival públicas" on match_applications for select using (true);
+create policy "postular mi equipo" on match_applications for insert to authenticated
+  with check (is_team_manager(team_id) and created_by = auth.uid() and status = 'pendiente');
+-- Solo el equipo que publicó acepta o rechaza
+create policy "elegir rival" on match_applications for update
+  using (exists (select 1 from matches m where m.id = match_id and is_team_manager(m.home_team_id)))
+  with check (exists (select 1 from matches m where m.id = match_id and is_team_manager(m.home_team_id)));
+create policy "retirar postulación de rival" on match_applications for delete
+  using (is_team_manager(team_id) and status = 'pendiente');
+
+-- Antes cualquier capitán podía "tomar" un desafío abierto. Ahora se postula y elige el que publicó.
+drop policy "gestionar partido" on matches;
+create policy "gestionar partido" on matches for update
+  using (can_manage_match(id))
+  with check (can_manage_match(id) or is_team_manager(home_team_id));
+
+-- Elegir rival de una sola vez: confirma el partido, acepta al elegido y rechaza al resto
+create function choose_rival(p_match uuid, p_team uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare m matches;
+begin
+  select * into m from matches where id = p_match for update;
+  if m.id is null or not is_team_manager(m.home_team_id) then
+    raise exception 'No tenés permiso para hacer esto' using errcode = '42501';
+  end if;
+  if m.status <> 'abierto' or m.away_team_id is not null then
+    raise exception 'Este partido ya tiene rival' using errcode = '23514';
+  end if;
+  if not exists (select 1 from match_applications where match_id = p_match and team_id = p_team and status = 'pendiente') then
+    raise exception 'Ese equipo no está postulado' using errcode = '23514';
+  end if;
+  update matches set away_team_id = p_team, status = 'confirmado' where id = p_match;
+  update match_applications set status = case when team_id = p_team then 'aceptada' else 'rechazada' end::application_status
+    where match_id = p_match and status = 'pendiente';
+end $$;
+revoke execute on function choose_rival(uuid, uuid) from public, anon;
+grant execute on function choose_rival(uuid, uuid) to authenticated;
+
+-- Avisos: nueva postulación → capitán que publicó; respuesta → capitán del equipo postulado
+create function on_match_application_change() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare m matches; home text; who text;
+begin
+  select * into m from matches where id = new.match_id;
+  select name into home from teams where id = m.home_team_id;
+  select name into who from teams where id = new.team_id;
+  if tg_op = 'INSERT' then
+    perform notify(team_captain(m.home_team_id), 'desafio', who || ' quiere jugar contra ' || home,
+                   coalesce(new.message, to_char(m.starts_at at time zone 'America/Argentina/Jujuy', 'DD/MM HH24:MI') || ' hs'),
+                   '/partidos/' || m.id);
+  elsif old.status <> new.status and new.status in ('aceptada', 'rechazada') then
+    perform notify(team_captain(new.team_id), 'desafio',
+                   case when new.status = 'aceptada' then '¡' || home || ' los eligió de rival!'
+                        else home || ' eligió otro rival' end,
+                   to_char(m.starts_at at time zone 'America/Argentina/Jujuy', 'DD/MM HH24:MI') || ' hs',
+                   '/partidos/' || m.id);
+  end if;
+  return new;
+end $$;
+create trigger match_applications_notify after insert or update on match_applications
+  for each row execute function on_match_application_change();
+
+-- El aviso "X aceptó el desafío" no corresponde cuando el que eligió fue el propio equipo que publicó
+create or replace function on_match_change() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare home text; away text;
+begin
+  if new.kind <> 'amistoso' or new.away_team_id is null then return new; end if;
+  if tg_op = 'UPDATE' and old.status = 'abierto' then return new; end if;
+  select name into home from teams where id = new.home_team_id;
+  select name into away from teams where id = new.away_team_id;
+  if new.status = 'propuesto' and (tg_op = 'INSERT' or old.away_team_id is distinct from new.away_team_id) then
+    perform notify(team_captain(new.away_team_id), 'desafio', home || ' los desafía',
+                   to_char(new.starts_at at time zone 'America/Argentina/Jujuy', 'DD/MM HH24:MI') || ' hs',
+                   '/partidos/' || new.id);
+  elsif tg_op = 'UPDATE' and old.status <> new.status and new.status in ('confirmado', 'rechazado') then
+    perform notify(team_captain(new.home_team_id), 'desafio',
+                   away || case when new.status = 'confirmado' then ' aceptó el desafío' else ' rechazó el desafío' end,
+                   null, '/partidos/' || new.id);
+  end if;
+  return new;
+end $$;
+
+alter publication supabase_realtime add table match_applications;
+
+
 -- ===== seed.sql =====
 -- =====================================================================
 -- Ledesma Fútbol · Datos de ejemplo (generado por scripts/generate-seed.mts, no editar a mano)
 -- 3 complejos, 7 canchas, 6 equipos, 30 jugadores, 1 torneo en curso + 1 con inscripción abierta,
--- amistosos, reservas y avisos de "Me falta uno". Las fechas se calculan relativas al día en que se corre.
+-- amistosos, avisos de "Busco rival" con equipos postulados, reservas y avisos de "Me falta uno". Las fechas se calculan relativas al día en que se corre.
 -- Cuentas de prueba: jugador1..30@ledesmafutbol.test, dueno1..3@ledesmafutbol.test, admin@ledesmafutbol.test
 -- Contraseña de todas: ledesma2027
 -- =====================================================================
@@ -1184,27 +1307,28 @@ insert into tournament_teams (tournament_id, team_id, status, group_name, paid) 
   ('e0000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000004', 'aceptado', null, false)
 on conflict do nothing;
 
-insert into matches (id, kind, status, home_team_id, away_team_id, starts_at, modality, field_id, venue_text, tournament_id, round, group_name, home_score, away_score, created_by) values
-  ('f0000000-0000-4000-8000-000000000001', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000006', ((((now() at time zone 'America/Argentina/Jujuy')::date + -20) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 1, null, 4, 2, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000002', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000005', ((((now() at time zone 'America/Argentina/Jujuy')::date + -20) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, 'e0000000-0000-4000-8000-000000000001', 1, null, 3, 3, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000003', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000003', 'b0000000-0000-4000-8000-000000000004', ((((now() at time zone 'America/Argentina/Jujuy')::date + -20) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 1, null, 2, 1, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000004', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000006', 'b0000000-0000-4000-8000-000000000004', ((((now() at time zone 'America/Argentina/Jujuy')::date + -13) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 2, null, 1, 5, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000005', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000005', 'b0000000-0000-4000-8000-000000000003', ((((now() at time zone 'America/Argentina/Jujuy')::date + -13) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, 'e0000000-0000-4000-8000-000000000001', 2, null, 2, 0, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000006', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002', ((((now() at time zone 'America/Argentina/Jujuy')::date + -13) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 2, null, 3, 2, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000007', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000006', ((((now() at time zone 'America/Argentina/Jujuy')::date + -6) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 3, null, 2, 2, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000008', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000003', 'b0000000-0000-4000-8000-000000000001', ((((now() at time zone 'America/Argentina/Jujuy')::date + -6) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, 'e0000000-0000-4000-8000-000000000001', 3, null, 1, 3, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000009', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000004', 'b0000000-0000-4000-8000-000000000005', ((((now() at time zone 'America/Argentina/Jujuy')::date + -6) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 3, null, 4, 1, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000010', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000006', 'b0000000-0000-4000-8000-000000000005', ((((now() at time zone 'America/Argentina/Jujuy')::date + 1) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 4, null, null, null, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000011', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000004', ((((now() at time zone 'America/Argentina/Jujuy')::date + 1) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, 'e0000000-0000-4000-8000-000000000001', 4, null, null, null, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000012', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000003', ((((now() at time zone 'America/Argentina/Jujuy')::date + 1) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 4, null, null, null, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000013', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000003', 'b0000000-0000-4000-8000-000000000006', ((((now() at time zone 'America/Argentina/Jujuy')::date + 8) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 5, null, null, null, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000014', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000004', 'b0000000-0000-4000-8000-000000000002', ((((now() at time zone 'America/Argentina/Jujuy')::date + 8) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, 'e0000000-0000-4000-8000-000000000001', 5, null, null, null, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000015', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000005', 'b0000000-0000-4000-8000-000000000001', ((((now() at time zone 'America/Argentina/Jujuy')::date + 8) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 5, null, null, null, 'a0000000-0000-4000-8000-000000000031'),
-  ('f0000000-0000-4000-8000-000000000101', 'amistoso', 'confirmado', 'b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000003', ((((now() at time zone 'America/Argentina/Jujuy')::date + 2) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000004', null, null, null, null, null, null, 'a0000000-0000-4000-8000-000000000002'),
-  ('f0000000-0000-4000-8000-000000000102', 'amistoso', 'confirmado', 'b0000000-0000-4000-8000-000000000004', 'b0000000-0000-4000-8000-000000000006', ((((now() at time zone 'America/Argentina/Jujuy')::date + 3) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, null, null, null, null, null, 'a0000000-0000-4000-8000-000000000017'),
-  ('f0000000-0000-4000-8000-000000000103', 'amistoso', 'propuesto', 'b0000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000005', ((((now() at time zone 'America/Argentina/Jujuy')::date + 5) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000005', null, null, null, null, null, null, 'a0000000-0000-4000-8000-000000000007'),
-  ('f0000000-0000-4000-8000-000000000104', 'amistoso', 'abierto', 'b0000000-0000-4000-8000-000000000006', null, ((((now() at time zone 'America/Argentina/Jujuy')::date + 6) + time '19:00') at time zone 'America/Argentina/Jujuy'), 'f5', null, 'Cancha a definir en Libertador', null, null, null, null, null, 'a0000000-0000-4000-8000-000000000027'),
-  ('f0000000-0000-4000-8000-000000000105', 'amistoso', 'jugado', 'b0000000-0000-4000-8000-000000000003', 'b0000000-0000-4000-8000-000000000002', ((((now() at time zone 'America/Argentina/Jujuy')::date + -4) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000006', null, null, null, null, 3, 3, 'a0000000-0000-4000-8000-000000000012')
+insert into matches (id, kind, status, home_team_id, away_team_id, starts_at, modality, field_id, venue_text, tournament_id, round, group_name, home_score, away_score, created_by, notes) values
+  ('f0000000-0000-4000-8000-000000000001', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000006', ((((now() at time zone 'America/Argentina/Jujuy')::date + -20) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 1, null, 4, 2, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000002', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000005', ((((now() at time zone 'America/Argentina/Jujuy')::date + -20) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, 'e0000000-0000-4000-8000-000000000001', 1, null, 3, 3, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000003', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000003', 'b0000000-0000-4000-8000-000000000004', ((((now() at time zone 'America/Argentina/Jujuy')::date + -20) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 1, null, 2, 1, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000004', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000006', 'b0000000-0000-4000-8000-000000000004', ((((now() at time zone 'America/Argentina/Jujuy')::date + -13) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 2, null, 1, 5, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000005', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000005', 'b0000000-0000-4000-8000-000000000003', ((((now() at time zone 'America/Argentina/Jujuy')::date + -13) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, 'e0000000-0000-4000-8000-000000000001', 2, null, 2, 0, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000006', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002', ((((now() at time zone 'America/Argentina/Jujuy')::date + -13) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 2, null, 3, 2, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000007', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000006', ((((now() at time zone 'America/Argentina/Jujuy')::date + -6) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 3, null, 2, 2, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000008', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000003', 'b0000000-0000-4000-8000-000000000001', ((((now() at time zone 'America/Argentina/Jujuy')::date + -6) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, 'e0000000-0000-4000-8000-000000000001', 3, null, 1, 3, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000009', 'torneo', 'jugado', 'b0000000-0000-4000-8000-000000000004', 'b0000000-0000-4000-8000-000000000005', ((((now() at time zone 'America/Argentina/Jujuy')::date + -6) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 3, null, 4, 1, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000010', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000006', 'b0000000-0000-4000-8000-000000000005', ((((now() at time zone 'America/Argentina/Jujuy')::date + 1) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 4, null, null, null, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000011', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000004', ((((now() at time zone 'America/Argentina/Jujuy')::date + 1) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, 'e0000000-0000-4000-8000-000000000001', 4, null, null, null, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000012', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000003', ((((now() at time zone 'America/Argentina/Jujuy')::date + 1) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 4, null, null, null, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000013', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000003', 'b0000000-0000-4000-8000-000000000006', ((((now() at time zone 'America/Argentina/Jujuy')::date + 8) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 5, null, null, null, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000014', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000004', 'b0000000-0000-4000-8000-000000000002', ((((now() at time zone 'America/Argentina/Jujuy')::date + 8) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, 'e0000000-0000-4000-8000-000000000001', 5, null, null, null, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000015', 'torneo', 'confirmado', 'b0000000-0000-4000-8000-000000000005', 'b0000000-0000-4000-8000-000000000001', ((((now() at time zone 'America/Argentina/Jujuy')::date + 8) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, 'e0000000-0000-4000-8000-000000000001', 5, null, null, null, 'a0000000-0000-4000-8000-000000000031', null),
+  ('f0000000-0000-4000-8000-000000000101', 'amistoso', 'confirmado', 'b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000003', ((((now() at time zone 'America/Argentina/Jujuy')::date + 2) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000004', null, null, null, null, null, null, 'a0000000-0000-4000-8000-000000000002', null),
+  ('f0000000-0000-4000-8000-000000000102', 'amistoso', 'confirmado', 'b0000000-0000-4000-8000-000000000004', 'b0000000-0000-4000-8000-000000000006', ((((now() at time zone 'America/Argentina/Jujuy')::date + 3) + time '20:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000002', null, null, null, null, null, null, 'a0000000-0000-4000-8000-000000000017', null),
+  ('f0000000-0000-4000-8000-000000000103', 'amistoso', 'propuesto', 'b0000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000005', ((((now() at time zone 'America/Argentina/Jujuy')::date + 5) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000005', null, null, null, null, null, null, 'a0000000-0000-4000-8000-000000000007', null),
+  ('f0000000-0000-4000-8000-000000000104', 'amistoso', 'abierto', 'b0000000-0000-4000-8000-000000000006', null, ((((now() at time zone 'America/Argentina/Jujuy')::date + 6) + time '19:00') at time zone 'America/Argentina/Jujuy'), 'f5', null, 'Cancha a definir en Libertador', null, null, null, null, null, 'a0000000-0000-4000-8000-000000000027', 'Buscamos rival de nivel intermedio. La cancha se paga a medias.'),
+  ('f0000000-0000-4000-8000-000000000106', 'amistoso', 'abierto', 'b0000000-0000-4000-8000-000000000005', null, ((((now() at time zone 'America/Argentina/Jujuy')::date + 4) + time '22:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000001', null, null, null, null, null, null, 'a0000000-0000-4000-8000-000000000022', 'Tenemos la cancha en El Ingenio. Buscamos rival tranqui, +30, para un partido con tercer tiempo.'),
+  ('f0000000-0000-4000-8000-000000000105', 'amistoso', 'jugado', 'b0000000-0000-4000-8000-000000000003', 'b0000000-0000-4000-8000-000000000002', ((((now() at time zone 'America/Argentina/Jujuy')::date + -4) + time '21:00') at time zone 'America/Argentina/Jujuy'), 'f5', 'd0000000-0000-4000-8000-000000000006', null, null, null, null, 3, 3, 'a0000000-0000-4000-8000-000000000012', null)
 on conflict do nothing;
 
 insert into match_players (match_id, team_id, player_id) values
@@ -1383,6 +1507,12 @@ on conflict do nothing;
 insert into team_search_posts (id, player_id, position, zone, level, modality, days, notes, status) values
   ('30000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000030', 'mediocampista', 'Barrio San Martín', 'principiante', 'f5', array[2,4]::smallint[], 'Me mudé hace poco, busco equipo para jugar los martes o jueves.', 'abierto'),
   ('30000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000020', 'mediocampista', 'Barrio Jardín', 'principiante', 'f7', array[6]::smallint[], 'Busco equipo +40 para los sábados.', 'abierto')
+on conflict do nothing;
+
+insert into match_applications (match_id, team_id, created_by, message, status, created_at) values
+  ('f0000000-0000-4000-8000-000000000104', 'b0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000002', '¡Vamos! Nosotros llevamos pelota y pecheras.', 'pendiente', ((((now() at time zone 'America/Argentina/Jujuy')::date + -1) + time '18:30') at time zone 'America/Argentina/Jujuy')),
+  ('f0000000-0000-4000-8000-000000000104', 'b0000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-000000000017', 'Somos +30, si les sirve nos sumamos.', 'pendiente', ((((now() at time zone 'America/Argentina/Jujuy')::date + -1) + time '21:10') at time zone 'America/Argentina/Jujuy')),
+  ('f0000000-0000-4000-8000-000000000106', 'b0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000007', null, 'pendiente', ((((now() at time zone 'America/Argentina/Jujuy')::date + 0) + time '09:15') at time zone 'America/Argentina/Jujuy'))
 on conflict do nothing;
 
 commit;

@@ -29,6 +29,8 @@ erDiagram
   fields |o--o{ matches : "se juega en"
   tournaments |o--o{ matches : fixture
   matches ||--o{ match_messages : "chat del desafío"
+  matches ||--o{ match_applications : "busco rival"
+  teams ||--o{ match_applications : "se postula"
   matches ||--o{ match_players : formación
   matches ||--o{ match_goals : goles
   matches ||--o{ match_cards : tarjetas
@@ -56,7 +58,8 @@ erDiagram
 | `fields` | Canchas de cada complejo | tipo, superficie, techada, precio por hora, precio nocturno (desde `night_from`) y de fin de semana |
 | `field_blocks` | Turnos bloqueados por el dueño | cancha, desde, hasta, motivo |
 | `bookings` | Reservas | cancha, usuario, desde/hasta, estado (pendiente/confirmada/rechazada/cancelada), pagada, seña y campos de Mercado Pago, partido vinculado |
-| `matches` | Amistosos y partidos de torneo | local, visitante (vacío = desafío abierto), fecha, cancha o lugar libre, estado, resultado, torneo, fecha y grupo |
+| `matches` | Amistosos y partidos de torneo | local, visitante (vacío = "Busco rival"), fecha, cancha o lugar libre, detalle del aviso, estado, resultado, torneo, fecha y grupo |
+| `match_applications` | Equipos que se postulan a un "Busco rival" | equipo, capitán que postuló, mensaje, estado (pendiente/aceptada/rechazada) |
 | `match_messages` | Chat para acordar un desafío | autor, mensaje, contrapropuesta de horario |
 | `match_players`, `match_goals`, `match_cards` | Formación, goles (con asistencia), tarjetas | |
 | `fair_play_ratings` | Valoración del rival (1 a 5) | |
@@ -77,8 +80,9 @@ erDiagram
 - **Nunca dos reservas en la misma cancha y horario:** restricción de exclusión `bookings_no_overlap` sobre `tstzrange(starts_at, ends_at)` para reservas pendientes o confirmadas. Un trigger impide además reservar sobre un turno bloqueado.
 - **Cada uno edita solo lo suyo (RLS):** perfil propio; equipos solo capitán o delegados; complejos, canchas, bloqueos y gestión de reservas solo el dueño; el usuario solo ve y cancela sus reservas; torneos solo admins o dueños de complejos; resultados solo capitanes de los equipos del partido u organizador del torneo.
 - **Privacidad:** el WhatsApp del jugador solo se ve si dio permiso; el código de invitación del equipo solo lo ven capitán y delegados (RPC `team_invite_code`), y quien lo tiene se suma con `join_team_by_code`.
+- **Busco rival:** un equipo publica un amistoso sin rival; otros capitanes postulan a su equipo (`match_applications`). Solo el que publicó elige, con la función `choose_rival`, que en una sola operación confirma el partido, acepta al elegido y descarta al resto. Nadie puede "tomar" el partido por su cuenta ni postularse a uno propio, confirmado o vencido.
 - **Nadie se hace admin solo:** un trigger ignora cambios de `is_admin` hechos por quien no es admin.
-- **Notificaciones automáticas** (triggers): invitaciones y pedidos para unirse, desafíos recibidos/aceptados/rechazados, postulaciones a "Me falta uno", reservas nuevas y confirmadas/rechazadas. Llegan en tiempo real (Supabase Realtime).
+- **Notificaciones automáticas** (triggers): invitaciones y pedidos para unirse, desafíos recibidos/aceptados/rechazados, equipos postulados a un "Busco rival" y rival elegido/descartado, postulaciones a "Me falta uno", reservas nuevas y confirmadas/rechazadas. Llegan en tiempo real (Supabase Realtime).
 
 ## 2. Mapa de páginas
 
@@ -107,9 +111,9 @@ Menú inferior en el celular: **Inicio · Partidos · Torneos · Canchas · Perf
 /panel/complejos/[id]     Grilla del día, reserva manual, bloquear turnos, canchas y precios, datos
 /panel/reservas           Todas las reservas e historial
 
-/partidos                 Agenda: próximos, desafíos abiertos, resultados (filtro "mis partidos")
-/partidos/nuevo           Desafiar a un equipo o publicar desafío abierto
-/partidos/[id]            Detalle: aceptar/rechazar/contraproponer, chat, cargar resultado, fair play, Google Calendar
+/partidos                 Agenda: próximos, busco rival, desafíos, resultados (filtro "mis partidos")
+/partidos/nuevo           Publicar "Busco rival" (abierto) o desafiar directo a un equipo
+/partidos/[id]            Detalle: postularse / elegir rival, aceptar/rechazar/contraproponer, chat, resultado, fair play, Google Calendar
 /buscar                   "Me falta uno" y "Busco equipo" con filtros
 /buscar/nuevo             Publicar aviso
 /buscar/avisos/[id]       Aviso: postularse; capitán acepta o rechaza

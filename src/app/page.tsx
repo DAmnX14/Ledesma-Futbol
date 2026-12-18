@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import { BigLogo, ComplexCard, MatchCard, RequestCard, TournamentCard } from "@/components/cards";
 import { IconSearch } from "@/components/icons";
 import { ButtonLink, Divider, EmptyState, Section, SectionTitle, Skeleton, Stars } from "@/components/ui";
-import { complexCards, openRequests, tournamentCards, upcomingMatches } from "@/lib/queries";
+import { complexCards, openRequests, rivalPosts, tournamentCards, upcomingMatches } from "@/lib/queries";
 
 export default function Home() {
   return (
@@ -20,7 +20,8 @@ export default function Home() {
           </form>
           <div className="mt-4 grid grid-cols-2 gap-2">
             <ButtonLink href="/buscar">Me falta uno</ButtonLink>
-            <ButtonLink href="/canchas" kind="secondary">Reservar cancha</ButtonLink>
+            <ButtonLink href="/partidos?tab=rival">Busco rival</ButtonLink>
+            <ButtonLink href="/canchas" kind="secondary" className="col-span-2">Reservar cancha</ButtonLink>
           </div>
         </div>
       </section>
@@ -28,6 +29,11 @@ export default function Home() {
       <Section aria-labelledby="proximos">
         <SectionTitle id="proximos" action={<ButtonLink href="/partidos" kind="outline-dark" small>Ver todos</ButtonLink>}>Próximos partidos</SectionTitle>
         <Suspense fallback={<Skeleton />}><Upcoming /></Suspense>
+      </Section>
+
+      <Section aria-labelledby="busco-rival">
+        <SectionTitle id="busco-rival" action={<ButtonLink href="/partidos/nuevo?tipo=rival" kind="outline-dark" small>+ Publicar</ButtonLink>}>Busco rival</SectionTitle>
+        <Suspense fallback={<Skeleton />}><Rivals /></Suspense>
       </Section>
 
       <Section dark aria-labelledby="torneos">
@@ -59,6 +65,12 @@ async function Upcoming() {
   const matches = await upcomingMatches({ limit: 4 });
   if (!matches.length) return <EmptyState title="No hay partidos agendados" action={<ButtonLink href="/partidos/nuevo">Desafiar a un equipo</ButtonLink>} />;
   return <div className="grid gap-3 md:grid-cols-2">{matches.map((v) => <MatchCard key={v.match.id} v={v} />)}</div>;
+}
+
+async function Rivals() {
+  const posts = await rivalPosts({ limit: 4 });
+  if (!posts.length) return <EmptyState title="Nadie busca rival ahora" action={<ButtonLink href="/partidos/nuevo?tipo=rival">Publicar &quot;Busco rival&quot;</ButtonLink>}>Publicá día y hora, y que se postulen los equipos.</EmptyState>;
+  return <div className="grid gap-3 md:grid-cols-2">{posts.map(({ v, applications }) => <MatchCard key={v.match.id} v={v} applications={applications} />)}</div>;
 }
 
 async function Tournaments() {

@@ -1,7 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { insert, list, one, remove, update } from "@/lib/db";
+import { insert, isDemo, list, one, remove, rpc, update } from "@/lib/db";
 import { num, opt, requireUser, str } from "@/lib/auth";
 import { toInstant } from "@/lib/time";
 import type { Match, Modality } from "@/lib/types";
@@ -22,12 +22,13 @@ async function canManage(m: Match, userId: string) {
   return null;
 }
 
-/** Desafío directo a un equipo, o abierto (sin rival) para que lo tome cualquiera. */
+/** Desafío directo a un equipo, o "Busco rival": abierto para que se postulen y elegir con quién jugar. */
 export async function createChallenge(form: FormData) {
   const user = await requireUser("/partidos/nuevo");
   const home = await one("teams", { id: str(form, "home_team_id") });
   if (!home || !(await isManager(home.id, user.id))) redirect("/partidos/nuevo?error=equipo");
   const awayId = opt(form, "away_team_id");
+  const msg = opt(form, "message");
   const date = str(form, "date"), time = str(form, "time");
   if (!date || !time) redirect("/partidos/nuevo?error=fecha");
   const starts_at = toInstant(date, time);
@@ -35,33 +36,84 @@ export async function createChallenge(form: FormData) {
   const { data, error } = await insert("matches", {
     kind: "amistoso", status: awayId ? "propuesto" : "abierto", home_team_id: home.id, away_team_id: awayId,
     starts_at, modality: (str(form, "modality") || home.modality) as Modality,
-    field_id: opt(form, "field_id"), venue_text: opt(form, "venue_text"), created_by: user.id,
+    field_id: opt(form, "field_id"), venue_text: opt(form, "venue_text"), created_by: user.id, notes: awayId ? null : msg,
     tournament_id: null, round: null, group_name: null, home_score: null, away_score: null,
   });
   if (error || !data) redirect(`/partidos/nuevo?error=${encodeURIComponent(error ?? "No se pudo crear")}`);
-  const msg = opt(form, "message");
-  if (msg) await insert("match_messages", { match_id: data.id, author_id: user.id, body: msg, proposed_starts_at: null });
+  if (msg && awayId) await insert("match_messages", { match_id: data.id, author_id: user.id, body: msg, proposed_starts_at: null });
   revalidatePath("/partidos");
   redirect(`/partidos/${data.id}?nuevo=1`);
 }
 
-/** Aceptar o rechazar un desafío recibido, o tomar un desafío abierto con uno de mis equipos. */
+/** Aceptar o rechazar un desafío recibido, o cancelar un partido propio. */
 export async function respondChallenge(form: FormData) {
   const user = await requireUser();
   const m = await one("matches", { id: str(form, "match_id") });
   if (!m) return;
   const action = str(form, "action");
-  if (action === "tomar" && m.status === "abierto") {
-    const teamId = str(form, "team_id");
-    if (teamId === m.home_team_id || !(await isManager(teamId, user.id))) return;
-    await update("matches", { id: m.id }, { away_team_id: teamId, status: "confirmado" });
-  } else if (m.status === "propuesto" && (await isManager(m.away_team_id, user.id))) {
+  if (m.status === "propuesto" && (await isManager(m.away_team_id, user.id))) {
     await update("matches", { id: m.id }, { status: action === "aceptar" ? "confirmado" : "rechazado" });
   } else if (action === "cancelar" && (await canManage(m, user.id))) {
     await update("matches", { id: m.id }, { status: "cancelado" });
   }
   revalidatePath(`/partidos/${m.id}`);
   revalidatePath("/partidos");
+}
+
+// ------------------------------------------------------------------ Busco rival
+
+/** Un capitán postula a su equipo para jugar contra el que publicó "Busco rival". */
+export async function applyRival(form: FormData) {
+  const id = str(form, "match_id");
+  const user = await requireUser(`/partidos/${id}`);
+  const m = await one("matches", { id });
+  const teamId = str(form, "team_id");
+  if (!m) return;
+  if (!(await isManager(teamId, user.id))) redirect(`/partidos/${id}?error=equipo`);
+  const { error } = await insert("match_applications", { match_id: id, team_id: teamId, created_by: user.id, message: opt(form, "message"), status: "pendiente" });
+  revalidatePath(`/partidos/${id}`);
+  revalidatePath("/partidos");
+  redirect(`/partidos/${id}?${error ? `error=${encodeURIComponent(error)}` : "postulado=1"}`);
+}
+
+export async function withdrawRival(form: FormData) {
+  const user = await requireUser();
+  const id = str(form, "match_id"), teamId = str(form, "team_id");
+  if (!(await isManager(teamId, user.id))) return;
+  await remove("match_applications", { match_id: id, team_id: teamId, status: "pendiente" });
+  revalidatePath(`/partidos/${id}`);
+}
+
+/** El que publicó elige rival: el partido queda confirmado y el resto de los postulados, avisados. */
+export async function chooseRival(form: FormData) {
+  const user = await requireUser();
+  const id = str(form, "match_id"), teamId = str(form, "team_id");
+  const m = await one("matches", { id });
+  if (!m || !(await isManager(m.home_team_id, user.id))) return;
+  let error: string | null = null;
+  if (isDemo) {
+    const app = await one("match_applications", { match_id: id, team_id: teamId, status: "pendiente" });
+    if (m.status !== "abierto" || m.away_team_id || !app) error = "Este partido ya tiene rival";
+    else {
+      await update("matches", { id }, { away_team_id: teamId, status: "confirmado" });
+      await update("match_applications", { match_id: id, team_id: teamId }, { status: "aceptada" });
+      await update("match_applications", { match_id: id, status: "pendiente" }, { status: "rechazada" });
+    }
+  } else {
+    error = (await rpc("choose_rival", { p_match: id, p_team: teamId })).error;
+  }
+  revalidatePath(`/partidos/${id}`);
+  revalidatePath("/partidos");
+  redirect(`/partidos/${id}?${error ? `error=${encodeURIComponent(error)}` : "rival=1"}`);
+}
+
+export async function rejectRival(form: FormData) {
+  const user = await requireUser();
+  const id = str(form, "match_id");
+  const m = await one("matches", { id });
+  if (!m || !(await isManager(m.home_team_id, user.id))) return;
+  await update("match_applications", { match_id: id, team_id: str(form, "team_id"), status: "pendiente" }, { status: "rechazada" });
+  revalidatePath(`/partidos/${id}`);
 }
 
 /** Mensaje en el chat del desafío, opcionalmente con otro horario. */

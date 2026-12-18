@@ -34,7 +34,7 @@ function insert(table: string, rows: object[], conflict = "do nothing", columns?
 let sql = `-- =====================================================================
 -- Ledesma Fútbol · Datos de ejemplo (generado por scripts/generate-seed.mts, no editar a mano)
 -- 3 complejos, 7 canchas, 6 equipos, 30 jugadores, 1 torneo en curso + 1 con inscripción abierta,
--- amistosos, reservas y avisos de "Me falta uno". Las fechas se calculan relativas al día en que se corre.
+-- amistosos, avisos de "Busco rival" con equipos postulados, reservas y avisos de "Me falta uno". Las fechas se calculan relativas al día en que se corre.
 -- Cuentas de prueba: jugador1..30@ledesmafutbol.test, dueno1..3@ledesmafutbol.test, admin@ledesmafutbol.test
 -- Contraseña de todas: ${d.DEMO_PASSWORD}
 -- =====================================================================
@@ -64,7 +64,7 @@ sql += insert("fields", d.fields);
 sql += insert("field_blocks", d.fieldBlocks);
 sql += insert("tournaments", d.tournaments);
 sql += insert("tournament_teams", d.tournamentTeams);
-sql += insert("matches", d.matches);
+sql += insert("matches", d.matches.map((m) => ({ ...m, notes: m.notes ?? null })));
 sql += insert("match_players", d.matchPlayers);
 sql += insert("match_goals", d.matchGoals);
 sql += insert("match_cards", d.matchCards);
@@ -72,6 +72,7 @@ sql += insert("bookings", d.bookings);
 sql += insert("player_requests", d.playerRequests);
 sql += insert("player_request_applications", d.playerRequestApplications);
 sql += insert("team_search_posts", d.teamSearchPosts);
+sql += insert("match_applications", d.matchApplications);
 sql += "commit;\n";
 
 writeFileSync(new URL("../supabase/seed.sql", import.meta.url), sql);

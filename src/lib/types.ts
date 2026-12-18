@@ -158,6 +158,8 @@ export interface Match {
   modality: Modality;
   field_id: string | null;
   venue_text: string | null;
+  /** Detalle público del aviso "Busco rival" (nivel, quién paga la cancha, etc.). */
+  notes?: string | null;
   tournament_id: string | null;
   round: number | null;
   group_name: string | null;
@@ -209,6 +211,16 @@ export interface PlayerRequestApplication {
   player_id: string;
   message: string | null;
   status: ApplicationStatus;
+}
+
+/** Postulación de un equipo a un partido que busca rival. */
+export interface MatchApplication {
+  match_id: string;
+  team_id: string;
+  created_by: string;
+  message: string | null;
+  status: ApplicationStatus;
+  created_at: string;
 }
 
 export interface TeamSearchPost {

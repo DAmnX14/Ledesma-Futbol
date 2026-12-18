@@ -6,7 +6,7 @@ import * as seed from "./seed/data";
 import { resolveRelative } from "./time";
 import type {
   Booking, Complex, FairPlayRating, Sanction, Field, FieldBlock, Match, MatchCard, MatchGoal, MatchPlayer, Notification, PlayerRequest,
-  PlayerRequestApplication, Profile, Team, TeamMember, TeamSearchPost, Tournament, TournamentTeam,
+  PlayerRequestApplication, MatchApplication, Profile, Team, TeamMember, TeamSearchPost, Tournament, TournamentTeam,
 } from "./types";
 
 /**
@@ -33,6 +33,7 @@ export interface Tables {
   match_cards: MatchCard;
   match_players: MatchPlayer;
   match_messages: MatchMessage;
+  match_applications: MatchApplication;
   player_requests: PlayerRequest;
   player_request_applications: PlayerRequestApplication;
   team_search_posts: TeamSearchPost;
@@ -61,7 +62,7 @@ function resolveDates<T extends object>(rows: T[]): T[] {
 
 function demoStore(): Store {
   // se regenera cada día (fechas relativas) y si cambia la forma del store
-  const day = `${new Date().toISOString().slice(0, 10)}:${Object.keys(seed).length}:v2`;
+  const day = `${new Date().toISOString().slice(0, 10)}:${Object.keys(seed).length}:v3`;
   if (!g.__lfStore || g.__lfStoreDay !== day) {
     g.__lfStoreDay = day;
     g.__lfStore = {
@@ -79,6 +80,7 @@ function demoStore(): Store {
       match_cards: structuredClone(seed.matchCards),
       match_players: structuredClone(seed.matchPlayers),
       match_messages: [],
+      match_applications: resolveDates(seed.matchApplications),
       sanctions: [],
       fair_play_ratings: [],
       player_requests: resolveDates(seed.playerRequests).map((r) => ({ ...r, created_at: new Date().toISOString() })),
@@ -114,6 +116,16 @@ function demoConstraints<K extends TableName>(table: K, row: Tables[K], store: S
         return "El turno está bloqueado por el complejo.";
     }
   }
+  if (table === "match_applications") {
+    const a = row as MatchApplication;
+    const m = store.matches.find((x) => x.id === a.match_id);
+    if (m?.home_team_id === a.team_id) return "No podés postularte a tu propio partido";
+    // solo las altas llegan con estado "pendiente" (las respuestas lo cambian a aceptada/rechazada)
+    if (a.status === "pendiente") {
+      if (!m || m.status !== "abierto" || m.away_team_id || m.starts_at < new Date().toISOString()) return "Este partido ya no busca rival";
+      if (store.match_applications.some((x) => x.match_id === a.match_id && x.team_id === a.team_id)) return "Tu equipo ya está postulado a este partido.";
+    }
+  }
   if (table === "teams" && store.teams.some((t) => t.slug === (row as Team).slug && t.id !== (row as Team).id))
     return "Ya existe un equipo con ese nombre.";
   if (table === "complexes" && store.complexes.some((c) => c.slug === (row as Complex).slug && c.id !== (row as Complex).id))
@@ -131,9 +143,9 @@ function demoAfterInsert<K extends TableName>(table: K, row: Tables[K], store: S
 // ------------------------------------------------------------------ errores de Postgres → mensajes claros
 function friendly(error: { code?: string; message: string }): string {
   if (error.code === "23P01") return error.message.includes("bloqueado") ? "El turno está bloqueado por el complejo." : "Ese turno ya está reservado. Elegí otro horario.";
-  if (error.code === "23505") return "Ese nombre ya está en uso.";
+  if (error.code === "23505") return error.message.includes("match_applications") ? "Tu equipo ya está postulado a este partido." : "Ese nombre ya está en uso.";
   if (error.code === "42501") return "No tenés permiso para hacer esto.";
-  if (error.code === "23514") return "Revisá los datos: hay un valor inválido.";
+  if (error.code === "23514") return error.message.startsWith("new row") ? "Revisá los datos: hay un valor inválido." : error.message; // las excepciones propias ya traen un mensaje claro
   return error.message;
 }
 

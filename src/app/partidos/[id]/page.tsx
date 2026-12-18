@@ -1,14 +1,15 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { Suspense } from "react";
-import { acceptProposal, rateFairPlay, respondChallenge, saveResult, sendMatchMessage } from "@/app/actions/matches";
+import { acceptProposal, applyRival, chooseRival, rateFairPlay, rejectRival, respondChallenge, saveResult, sendMatchMessage, withdrawRival } from "@/app/actions/matches";
+import { WhatsappButton } from "@/components/player";
 import { IconCalendar, IconClock, IconPin, IconTrophy } from "@/components/icons";
 import { LiveRefresh } from "@/components/live-refresh";
 import { Badge, Button, ButtonLink, Card, Notice, Section, SectionTitle, Skeleton, Stars, TeamCrest } from "@/components/ui";
 import { currentUser, list, one } from "@/lib/db";
 import { googleCalendarUrl } from "@/lib/calendar";
 import { MATCH_STATUS, MODALITIES } from "@/lib/labels";
-import { managedTeams, matchViews } from "@/lib/queries";
+import { managedTeams, matchViews, teamRecord } from "@/lib/queries";
 import { formatWhen, localDate, localTime } from "@/lib/time";
 
 export default function Page(props: PageProps<"/partidos/[id]">) {
@@ -35,6 +36,14 @@ async function Content({ params, searchParams }: PageProps<"/partidos/[id]">) {
   const roster = canManage && m.away_team_id ? await list("team_members", { team_id: [m.home_team_id, m.away_team_id], status: "activo" }) : [];
   const ratings = m.status === "jugado" ? await list("fair_play_ratings", { match_id: m.id }) : [];
   const started = m.starts_at <= new Date().toISOString();
+  const isOpen = m.status === "abierto" && !m.away_team_id;
+  const applications = isOpen || m.kind === "amistoso" ? await list("match_applications", { match_id: m.id }) : [];
+  const pending = applications.filter((a) => a.status === "pendiente").sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const allTeams = applications.length ? await list("teams") : [];
+  const TM = new Map(allTeams.map((t) => [t.id, t]));
+  const history = side === "home" && pending.length ? await list("matches", { status: "jugado" }) : [];
+  const myApps = applications.filter((a) => myTeams.some((t) => t.id === a.team_id));
+  const canApplyWith = myTeams.filter((t) => t.id !== m.home_team_id && !applications.some((a) => a.team_id === t.id));
   const place = v.complex ? `${v.complex.name} · ${v.field?.name}` : m.venue_text ?? "Cancha a definir";
 
   return (
@@ -68,7 +77,11 @@ async function Content({ params, searchParams }: PageProps<"/partidos/[id]">) {
 
       <Section>
         <div className="mx-auto max-w-xl space-y-6">
-          {sp.nuevo && <Notice tone="success">{m.status === "abierto" ? "Desafío publicado. Cualquier equipo lo puede tomar." : "Desafío enviado. Te avisamos cuando respondan."}</Notice>}
+          {sp.nuevo && <Notice tone="success">{m.status === "abierto" ? "¡Aviso publicado! Te avisamos cuando un equipo se postule." : "Desafío enviado. Te avisamos cuando respondan."}</Notice>}
+          {sp.postulado && <Notice tone="success">¡Listo! {v.home.name} ya ve tu postulación. Te avisamos cuando elija rival.</Notice>}
+          {sp.rival && <Notice tone="success">¡Partido confirmado! Ya les avisamos a todos los equipos postulados.</Notice>}
+          {typeof sp.error === "string" && sp.error !== "resultado" && <Notice tone="error">{sp.error === "equipo" ? "Elegí uno de tus equipos." : sp.error}</Notice>}
+          {m.notes && <Card><p className="text-xs font-bold uppercase tracking-wide text-negro/60">Detalle del aviso</p><p className="mt-1">{m.notes}</p></Card>}
           {sp.resultado && <Notice tone="success">Resultado cargado. Las estadísticas y la tabla ya están actualizadas.</Notice>}
           {sp.error === "resultado" && <Notice tone="error">Cargá los goles de los dos equipos.</Notice>}
 
@@ -85,19 +98,72 @@ async function Content({ params, searchParams }: PageProps<"/partidos/[id]">) {
             </Card>
           )}
           {m.status === "propuesto" && side === "home" && <Notice>Esperando que {v.away?.name} responda.</Notice>}
-          {m.status === "abierto" && me && myTeams.some((t) => t.id !== m.home_team_id) && (
+          {/* Busco rival: el que publicó elige entre los postulados */}
+          {isOpen && side === "home" && (
             <Card>
-              <p className="titulo text-xl">Tomar este desafío</p>
-              <form action={respondChallenge} className="mt-3 space-y-2">
-                <input type="hidden" name="match_id" value={m.id} /><input type="hidden" name="action" value="tomar" />
-                <select name="team_id" className="min-h-12 w-full rounded-lg border border-negro/25 bg-blanco px-3" aria-label="Con qué equipo">
-                  {myTeams.filter((t) => t.id !== m.home_team_id).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                </select>
-                <Button full>Aceptar el desafío</Button>
+              <SectionTitle>{pending.length ? `Equipos postulados (${pending.length})` : "Equipos postulados"}</SectionTitle>
+              {!pending.length && <p className="text-sm text-negro/70">Todavía no se postuló nadie. Te avisamos apenas alguien quiera jugar.</p>}
+              <ul className="space-y-3">
+                {pending.map((a) => {
+                  const t = TM.get(a.team_id);
+                  if (!t) return null;
+                  const r = teamRecord(t.id, history);
+                  const captain = P.get(t.captain_id);
+                  return (
+                    <li key={a.team_id} className="rounded-xl border border-negro/15 bg-blanco p-3">
+                      <Link href={`/equipos/${t.slug}`} className="flex items-center gap-3">
+                        <TeamCrest team={t} size={44} />
+                        <div className="min-w-0">
+                          <p className="titulo truncate text-lg leading-tight">{t.name}</p>
+                          <p className="text-xs text-negro/65">{[t.neighborhood, MODALITIES[t.modality], r.played ? `${r.won}G ${r.drawn}E ${r.lost}P` : "Sin partidos cargados"].filter(Boolean).join(" · ")}</p>
+                        </div>
+                      </Link>
+                      {a.message && <p className="mt-2 rounded-lg bg-crema px-3 py-2 text-sm">“{a.message}”</p>}
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <form action={chooseRival}><input type="hidden" name="match_id" value={m.id} /><input type="hidden" name="team_id" value={t.id} /><Button kind="success" full small>Elegir rival</Button></form>
+                        <form action={rejectRival}><input type="hidden" name="match_id" value={m.id} /><input type="hidden" name="team_id" value={t.id} /><Button kind="outline-dark" full small>Descartar</Button></form>
+                      </div>
+                      {captain?.whatsapp && <div className="mt-2"><WhatsappButton number={captain.whatsapp} label={`Escribirle a ${captain.nickname ?? captain.full_name.split(" ")[0]}`} text={`Hola! Vi que ${t.name} se postuló para jugar contra ${v.home.name} (${formatWhen(m.starts_at)}). Te escribo por Ledesma Fútbol.`} /></div>}
+                    </li>
+                  );
+                })}
+              </ul>
+            </Card>
+          )}
+
+          {/* Busco rival: otros capitanes se postulan */}
+          {myApps.map((a) => (
+            <Notice key={a.team_id} tone={a.status === "aceptada" ? "success" : a.status === "rechazada" ? "error" : undefined}>
+              {a.status === "pendiente" ? <>Postulaste a <b>{TM.get(a.team_id)?.name}</b>. Esperando que {v.home.name} elija rival.</>
+                : a.status === "aceptada" ? <>¡{v.home.name} eligió a <b>{TM.get(a.team_id)?.name}</b>! El partido está confirmado.</>
+                : <>{v.home.name} eligió otro rival esta vez.</>}
+              {a.status === "pendiente" && isOpen && (
+                <form action={withdrawRival} className="mt-2"><input type="hidden" name="match_id" value={m.id} /><input type="hidden" name="team_id" value={a.team_id} /><Button kind="outline-dark" small>Retirar postulación</Button></form>
+              )}
+            </Notice>
+          ))}
+          {isOpen && !started && me && side !== "home" && canApplyWith.length > 0 && (
+            <Card>
+              <p className="titulo text-xl">Postular a mi equipo</p>
+              <p className="text-sm text-negro/70">{v.home.name} ve tu equipo y tu mensaje, y elige con quién jugar.</p>
+              <form action={applyRival} className="mt-3 space-y-2">
+                <input type="hidden" name="match_id" value={m.id} />
+                {canApplyWith.length > 1 ? (
+                  <select name="team_id" className="min-h-12 w-full rounded-lg border border-negro/25 bg-blanco px-3" aria-label="Con qué equipo">
+                    {canApplyWith.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </select>
+                ) : <input type="hidden" name="team_id" value={canApplyWith[0].id} />}
+                <label className="sr-only" htmlFor="message">Mensaje</label>
+                <textarea id="message" name="message" rows={2} placeholder="Ej: Somos de La Loma, nivel intermedio. ¡Nos prendemos!" className="w-full rounded-lg border border-negro/25 bg-blanco px-3 py-2" />
+                <Button full>{canApplyWith.length > 1 ? "Postularme" : `Postular a ${canApplyWith[0].name}`}</Button>
               </form>
             </Card>
           )}
-          {!me && m.status === "abierto" && <ButtonLink href={`/ingresar?next=/partidos/${m.id}`} full>Ingresá para tomar el desafío</ButtonLink>}
+          {isOpen && side !== "home" && pending.length > 0 && <p className="text-center text-sm text-negro/70">{pending.length === 1 ? "Ya se postuló 1 equipo." : `Ya se postularon ${pending.length} equipos.`}</p>}
+          {isOpen && me && !myTeams.length && (
+            <Notice>Para postularte tenés que ser capitán o delegado de un equipo. <Link href="/equipos/nuevo" className="font-semibold underline">Crear mi equipo</Link></Notice>
+          )}
+          {!me && isOpen && <ButtonLink href={`/ingresar?next=/partidos/${m.id}`} full>Ingresá para postular a tu equipo</ButtonLink>}
 
           {/* Conversación para ponerse de acuerdo */}
           {canManage && m.kind === "amistoso" && m.status !== "jugado" && (
