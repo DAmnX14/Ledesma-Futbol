@@ -23,7 +23,7 @@ Abrí http://localhost:3000 → **Ingresar** → elegí un usuario (capitán, ju
 ## Conectar Supabase
 
 1. Creá un proyecto en Supabase.
-2. En el SQL Editor corré, en orden, los tres archivos de `supabase/migrations/` y (opcional) `supabase/seed.sql`. Con la CLI: `supabase db reset` hace todo.
+2. En el SQL Editor pegá entero `supabase/instalar-todo.sql` y tocá **Run** (crea tablas, seguridad, recordatorios y datos de ejemplo). Si no querés datos de ejemplo, corré solo los tres archivos de `supabase/migrations/` en orden. Con la CLI: `supabase db reset`.
 3. Copiá `.env.example` a `.env.local` y completá la URL y la anon key.
 4. Para entrar con Google: Authentication → Providers → Google, y agregá `https://TU-DOMINIO/auth/callback` en las Redirect URLs.
 
