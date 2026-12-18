@@ -233,3 +233,20 @@ export interface Notification {
   read_at: string | null;
   created_at: string;
 }
+
+export interface Sanction {
+  id: string;
+  tournament_id: string;
+  team_id: string;
+  player_id: string;
+  matches_suspended: number;
+  reason: string | null;
+}
+
+export interface FairPlayRating {
+  match_id: string;
+  rater_team_id: string;
+  rated_team_id: string;
+  score: number;
+  comment: string | null;
+}

@@ -7,7 +7,7 @@ import { IconBall, IconBell, IconCalendar, IconTrophy, IconUsers } from "@/compo
 import { list } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { formatWhen } from "@/lib/time";
-import { LiveNotifications } from "./live";
+import { LiveRefresh } from "@/components/live-refresh";
 
 export const metadata: Metadata = { title: "Notificaciones" };
 
@@ -28,7 +28,7 @@ async function Content() {
   const unread = items.filter((n) => !n.read_at).length;
   return (
     <Section>
-      <LiveNotifications userId={user.id} />
+      <LiveRefresh table="notifications" filter={`user_id=eq.${user.id}`} />
       {unread > 0 && <form action={markNotificationsRead} className="mb-4"><Button kind="outline-dark" small>Marcar todas como leídas ({unread})</Button></form>}
       {!items.length ? <EmptyState title="No tenés notificaciones" /> : (
         <ul className="space-y-2">

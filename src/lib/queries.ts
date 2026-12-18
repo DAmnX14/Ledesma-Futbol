@@ -183,7 +183,7 @@ export async function tournamentTable(t: Tournament) {
     list("match_goals"),
     list("match_cards"),
     list("profiles"),
-    Promise.resolve([] as never[]),
+    list("sanctions", { tournament_id: t.id }),
   ]);
   const T = byId(teams), P = byId(profiles);
   const ids = new Set(matches.map((m) => m.id));

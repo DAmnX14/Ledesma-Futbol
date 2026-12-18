@@ -5,7 +5,7 @@ import { createClient, isDemo } from "./supabase/server";
 import * as seed from "./seed/data";
 import { resolveRelative } from "./time";
 import type {
-  Booking, Complex, Field, FieldBlock, Match, MatchCard, MatchGoal, MatchPlayer, Notification, PlayerRequest,
+  Booking, Complex, FairPlayRating, Sanction, Field, FieldBlock, Match, MatchCard, MatchGoal, MatchPlayer, Notification, PlayerRequest,
   PlayerRequestApplication, Profile, Team, TeamMember, TeamSearchPost, Tournament, TournamentTeam,
 } from "./types";
 
@@ -37,6 +37,8 @@ export interface Tables {
   player_request_applications: PlayerRequestApplication;
   team_search_posts: TeamSearchPost;
   notifications: Notification;
+  sanctions: Sanction;
+  fair_play_ratings: FairPlayRating;
 }
 export type TableName = keyof Tables;
 export type Filter<T> = { [K in keyof T]?: T[K] | T[K][] };
@@ -58,7 +60,8 @@ function resolveDates<T extends object>(rows: T[]): T[] {
 }
 
 function demoStore(): Store {
-  const day = new Date().toISOString().slice(0, 10);
+  // se regenera cada día (fechas relativas) y si cambia la forma del store
+  const day = `${new Date().toISOString().slice(0, 10)}:${Object.keys(seed).length}:v2`;
   if (!g.__lfStore || g.__lfStoreDay !== day) {
     g.__lfStoreDay = day;
     g.__lfStore = {
@@ -76,6 +79,8 @@ function demoStore(): Store {
       match_cards: structuredClone(seed.matchCards),
       match_players: structuredClone(seed.matchPlayers),
       match_messages: [],
+      sanctions: [],
+      fair_play_ratings: [],
       player_requests: resolveDates(seed.playerRequests).map((r) => ({ ...r, created_at: new Date().toISOString() })),
       player_request_applications: structuredClone(seed.playerRequestApplications),
       team_search_posts: structuredClone(seed.teamSearchPosts),

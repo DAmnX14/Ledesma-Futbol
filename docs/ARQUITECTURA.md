@@ -8,6 +8,7 @@ Migraciones en `supabase/migrations/`:
 |---|---|
 | `…001_schema.sql` | Tipos, tablas, restricciones, vistas de estadísticas y triggers de alta |
 | `…002_security.sql` | Seguridad a nivel de fila (RLS), notificaciones automáticas, Storage y funciones RPC |
+| `…003_reminders_admin.sql` | Recordatorios 24 h y 2 h antes de cada partido (`send_match_reminders`, programable con pg_cron) y políticas de moderación del administrador |
 | `seed.sql` | Datos de ejemplo, generado con `npm run seed:sql` a partir de `src/lib/seed/data.ts` |
 
 ### Diagrama de relaciones
@@ -66,6 +67,8 @@ erDiagram
 | `player_request_applications` | Postulaciones a un aviso | estado (pendiente/aceptada/rechazada) |
 | `team_search_posts` | "Busco equipo" (el jugador busca) | posición, zona, nivel, días |
 | `notifications` | Notificaciones dentro de la app | tipo, título, link, leída |
+
+**Otras:** `match_reminders` (evita mandar dos veces el mismo recordatorio).
 
 **Vistas:** `public_profiles` (perfil sin WhatsApp salvo permiso), `field_occupancy` (grilla pública: qué está ocupado, sin decir quién reservó), `player_stats`, `tournament_standings`, `tournament_scorers`.
 

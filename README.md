@@ -23,13 +23,23 @@ Abrí http://localhost:3000 → **Ingresar** → elegí un usuario (capitán, ju
 ## Conectar Supabase
 
 1. Creá un proyecto en Supabase.
-2. En el SQL Editor corré, en orden, `supabase/migrations/20261218000001_schema.sql`, `supabase/migrations/20261218000002_security.sql` y (opcional) `supabase/seed.sql`. Con la CLI: `supabase db reset` hace todo.
+2. En el SQL Editor corré, en orden, los tres archivos de `supabase/migrations/` y (opcional) `supabase/seed.sql`. Con la CLI: `supabase db reset` hace todo.
 3. Copiá `.env.example` a `.env.local` y completá la URL y la anon key.
 4. Para entrar con Google: Authentication → Providers → Google, y agregá `https://TU-DOMINIO/auth/callback` en las Redirect URLs.
 
 Cuentas del seed: `jugador1@ledesmafutbol.test` … `jugador30@…`, `dueno1@…` … `dueno3@…`, `admin@ledesmafutbol.test`. Contraseña: `ledesma2027`.
 
 Si cambiás `src/lib/seed/data.ts`, regenerá el SQL con `npm run seed:sql`.
+
+## Recordatorios de partidos
+
+La migración `…003` crea `send_match_reminders()`, que avisa a todos los jugadores de los dos equipos 24 h y 2 h antes de cada partido confirmado (notificación en la app, sin duplicados). Para que corra sola, activá la extensión **pg_cron** en Supabase y ejecutá:
+
+```sql
+select cron.schedule('recordatorios-partidos', '*/15 * * * *', $$ select send_match_reminders() $$);
+```
+
+Para mandarlos también por email, falta una Edge Function que lea las notificaciones de tipo `recordatorio` y las envíe con un proveedor de email (Resend, SendGrid, etc.). Cada partido confirmado ofrece además "Google Calendar" y un archivo `.ics` que ya trae alarmas 24 h y 2 h antes.
 
 ## Mercado Pago (seña)
 
